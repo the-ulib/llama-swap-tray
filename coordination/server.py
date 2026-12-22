@@ -22,6 +22,32 @@ HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authoriz
                "te", "trailer", "transfer-encoding", "upgrade", "host"}
 
 
+_native_model = None
+if os.environ.get("MODELVAULT_NATIVE") == "1":
+    try:
+        from modelvault_tray_route import model_v1 as _native_model
+    except (ImportError, OSError):
+        LOG.warning("Rust request reader unavailable, using Python")
+
+
+async def _request_model(request):
+    """Read the model without changing the request bytes forwarded to the backend."""
+    if (_native_model is not None
+            and (request.charset or "utf-8").lower() in ("utf-8", "utf8")):
+        # aiohttp caches read() for both json() below and the unmodified forward().
+        raw = await request.read()
+        # Keep large scans off the coordinator's event loop.
+        if len(raw) >= 2 * 1024 * 1024:
+            model = await asyncio.to_thread(_native_model, raw)
+        else:
+            model = _native_model(raw)
+        if isinstance(model, str):
+            return model
+    # Includes duplicate keys, escaped names and other encodings.
+    body = await request.json()
+    return body.get("model", "") if isinstance(body, dict) else ""
+
+
 class CoordinationError(Exception):
     pass
 
@@ -498,8 +524,7 @@ def make_app(coordinator):
         if inference:
             if request.can_read_body:
                 with contextlib.suppress(ValueError):
-                    body = await request.json()
-                    model = body.get("model", "") if isinstance(body, dict) else ""
+                    model = await _request_model(request)
             if path.startswith("/upstream/"):
                 model = path.split("/", 3)[2]
             if c.enabled() and (model not in c.cfg["llm_models"] or model in c.cfg["blocked_models"]

@@ -138,6 +138,85 @@ class CoordinationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["action"], "wait")
         return data
 
+    async def test_native_reader_contract(self):
+        from coordination import server
+
+        if server._native_model is None:
+            self.skipTest("optional Rust wheel disabled")
+        raw = '{"x":[{"model":"nested"}],"model":"測試"}'.encode()
+        self.assertEqual(server._native_model(raw), "測試")
+        for raw in (b'{"model":7}', b'{"model":"a","model":"b"}',
+                    b'{"model":"a","mode\\u006c":"b"}', b'{"model":"a"} {}',
+                    b'{"model":"a","data":"\xff"}'):
+            self.assertIsNone(server._native_model(raw))
+
+    async def test_large_routing_preserves_body_and_path(self):
+        await self.c.set_enabled(False)
+        payload = (' \n{ "messages": [{"model":"other","content":"' + "圖" * 3200
+                   + '"}], "model":"test" }\n').encode()
+        path = "/v1/echo?model=untouched"
+        seen = []
+        def lookup(raw):
+            seen.append(raw)
+            return "test"
+
+        async def chunks():
+            yield payload[:127]
+            yield payload[127:]
+
+        with patch("coordination.server._native_model", lookup):
+            async with self.http.post(self.server.make_url(path), data=chunks(),
+                                      headers={"Content-Type": "application/json"}) as response:
+                self.assertEqual(response.status, 200)
+                echo = await response.json()
+        self.assertEqual(seen, [payload])
+        self.assertEqual(echo["raw_path"], path)
+        self.assertEqual(echo["body"].encode(), payload)
+        self.assertFalse(self.c.inflight)
+
+    async def test_fast_route_cannot_skip_model_admission(self):
+        path = self.server.make_url("/v1/echo")
+        pad = b'{"messages":["' + b"x" * 8192 + b'"],'
+        for fields, expected in [
+            (b'"model":"other-gpu-service"}', 409),
+            (b'"model":"test","model":"other-gpu-service"}', 409),
+            (b'"model":"test","mode\\u006c":null}', 409),
+            (b'"model":17}', 409),
+            (b'"model":"test"} trailing', 409),
+        ]:
+            async with self.http.post(path, data=pad + fields) as response:
+                self.assertEqual(response.status, expected)
+        self.assertFalse(self.c.inflight)
+        self.assertFalse(self.c.waiters)
+
+    async def test_fallback_respects_charset(self):
+        from coordination.server import _request_model
+        from unittest.mock import AsyncMock
+
+        request = AsyncMock(charset="utf-16")
+        request.json.return_value = {"model": "test"}
+        with patch("coordination.server._native_model", side_effect=AssertionError):
+            self.assertEqual(await _request_model(request), "test")
+        request.json.assert_awaited_once()
+
+    async def test_worker_thread_route_and_parse_fallback(self):
+        from coordination.server import _request_model
+        from unittest.mock import AsyncMock
+
+        owner = threading.get_ident()
+        raw = b'{"model":"test","data":"' + b"x" * (2 * 1024 * 1024) + b'"}'
+        request = AsyncMock(charset="UTF-8")
+        request.read.return_value = raw
+        request.json.return_value = {"model": "test"}
+        def lookup(data):
+            self.assertIs(data, raw)
+            self.assertNotEqual(threading.get_ident(), owner)
+            return None
+        with patch("coordination.server._native_model", lookup):
+            model = await _request_model(request)
+        request.json.assert_awaited_once()
+        self.assertEqual(model, "test")
+
     async def test_running_workflow_then_llm_then_next_workflow(self):
         await self.poll(2)
         await self.eventually(lambda: self.c.backend_clean)

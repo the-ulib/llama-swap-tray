@@ -9,6 +9,9 @@ interface. The ordinary llama-swap-tray Vulkan/CPU options remain available, but
 Vulkan, DirectML and CPU-only ComfyUI are not supported by this optional feature.
 Enabling is rejected when a running ComfyUI reports an unsupported memory backend.
 
+For large inference requests, see the [optional Rust JSON reader](../native/route/README.md).
+It is disabled by default and installed separately.
+
 ## Install
 
 First complete the ordinary llama-swap-tray setup and configure your LLM models.

@@ -1,0 +1,20 @@
+[package]
+name = "modelvault-tray-route"
+description = "Optional borrowed JSON routing for the llama-swap-tray coordinator"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "modelvault_tray_route"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.27.2", features = ["abi3-py310", "generate-import-lib", "extension-module"] }
+serde = "1"
+serde_json = "1"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
